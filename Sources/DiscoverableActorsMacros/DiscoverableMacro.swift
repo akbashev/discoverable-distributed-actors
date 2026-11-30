@@ -275,7 +275,7 @@ public struct DiscoverableMacro: MemberMacro, ExtensionMacro {
                 public distributed func _nextEvent(for subscriber: DiscoverableActors._SubscriberID) async throws
                     -> DiscoverableActors._EventDelivery
                 {
-                    .ended
+                    .ended(.notSubscribed)
                 }
                 """,
                 """

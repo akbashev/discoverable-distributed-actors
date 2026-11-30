@@ -16,15 +16,41 @@ public typealias _SubscriberID = UUID
 public enum _EventDelivery: Codable, Sendable {
     /// The next event's data.
     case event(JSONValue)
-    /// The subscription is gone, e.g. unsubscribed.
-    case ended
+    /// The subscription is over, and why.
+    case ended(SubscriptionEnd)
 }
 
-/// The subscriptions to an actor's events. `@Discoverable(events:)` keeps one per actor.
+/// Why a subscription ended.
+public enum SubscriptionEnd: String, Codable, Sendable, Equatable {
+    /// Its subscriber unsubscribed.
+    case unsubscribed
+    /// It was subscribed again under the same id, as when its subscriber came back: the new
+    /// subscription goes on in its place.
+    case replaced
+    /// The actor no longer announces the event, as when its code changed.
+    case notOffered
+    /// The actor ended, as when it was removed: nothing more comes from it.
+    case actorEnded
+    /// There's no such subscription.
+    case notSubscribed
+}
+
+/// That an actor's properties changed, as whoever observes them hears it: what they read now is
+/// what's new. The Thing Description's `observeallproperties`.
+public struct PropertiesChanged: Codable, Sendable, Equatable {
+    /// The name observing subscribes to, which no event of an actor's own can have.
+    public static let name = "$properties"
+
+    public init() {}
+}
+
+/// The subscriptions to an actor's events. `@Discoverable(events:)` keeps one per actor, for its
+/// whole life; an actor whose events change as it runs keeps one too, and says which it offers.
 ///
 /// Subscribers pull: each pull returns an event announced since the last one, or waits for
 /// the next, for as long as that takes. Events announced while a subscriber is between pulls
-/// wait in its backlog.
+/// wait in its backlog. Whoever observes the actor's properties subscribes to
+/// ``PropertiesChanged``, which it always offers.
 public final class _DiscoveryEventHub: Sendable {
     /// Events kept for a subscriber that falls behind; older ones are dropped.
     public static let backlogLimit = 1024
@@ -33,43 +59,54 @@ public final class _DiscoveryEventHub: Sendable {
         let event: String
         var backlog: [JSONValue] = []
         var waiter: CheckedContinuation<_EventDelivery, Never>?
+        /// Why it ended while it wasn't waiting: its next pull is told, and it's gone after.
+        var ended: SubscriptionEnd?
     }
 
-    private let events: Set<String>
-    private let subscribers = Mutex<[UUID: Subscriber]>([:])
+    /// What it offers, who's subscribed, and why it ended, once the actor ended it.
+    private let state: Mutex<(offered: Set<String>, subscribers: [UUID: Subscriber], ended: SubscriptionEnd?)>
 
     public init(events: Set<String>) {
-        self.events = events
+        self.state = Mutex((events.union([PropertiesChanged.name]), [:], nil))
     }
 
     /// Whether no one is subscribed.
     public var isEmpty: Bool {
-        subscribers.withLock { $0.isEmpty }
+        state.withLock { $0.subscribers.isEmpty }
     }
 
+    /// `subscriber` subscribed to `event`, from now on. Subscribed already, as when it comes back
+    /// after it was gone, it starts again: what waited for it before ends, as replaced.
     public func subscribe(_ subscriber: UUID, to event: String) throws {
-        guard events.contains(event) else { throw DiscoveryError.unknownEvent(event) }
-        subscribers.withLock { subscribers in
-            if subscribers[subscriber] == nil {
-                subscribers[subscriber] = Subscriber(event: event)
-            }
+        let replaced: CheckedContinuation<_EventDelivery, Never>?? = state.withLock { state in
+            guard state.offered.contains(event) else { return .none }
+            let before = state.subscribers[subscriber]?.waiter
+            // To an actor that ended, its first pull says so, and it's gone after.
+            state.subscribers[subscriber] = Subscriber(event: event, ended: state.ended)
+            return .some(before)
         }
+        guard let replaced else { throw DiscoveryError.unknownEvent(event) }
+        replaced?.resume(returning: .ended(.replaced))
     }
 
     /// The subscriber's next event: from its backlog, or the next one announced, whenever that is.
-    /// A pull that comes while another waits ends that one.
+    /// A pull that comes while another waits ends that one, as replaced.
     public func next(for subscriber: UUID) async -> _EventDelivery {
         await withCheckedContinuation { (continuation: CheckedContinuation<_EventDelivery, Never>) in
-            let ready: _EventDelivery? = subscribers.withLock { subscribers in
-                guard var entry = subscribers[subscriber] else { return .ended }
+            let ready: _EventDelivery? = state.withLock { state in
+                guard var entry = state.subscribers[subscriber] else { return .ended(state.ended ?? .notSubscribed) }
                 if !entry.backlog.isEmpty {
                     let data = entry.backlog.removeFirst()
-                    subscribers[subscriber] = entry
+                    state.subscribers[subscriber] = entry
                     return .event(data)
                 }
-                entry.waiter?.resume(returning: .ended)
+                if let ended = entry.ended {
+                    state.subscribers[subscriber] = nil
+                    return .ended(ended)
+                }
+                entry.waiter?.resume(returning: .ended(.replaced))
                 entry.waiter = continuation
-                subscribers[subscriber] = entry
+                state.subscribers[subscriber] = entry
                 return nil
             }
             if let ready { continuation.resume(returning: ready) }
@@ -77,17 +114,58 @@ public final class _DiscoveryEventHub: Sendable {
     }
 
     public func unsubscribe(_ subscriber: UUID) {
-        let waiter = subscribers.withLock { $0.removeValue(forKey: subscriber)?.waiter }
-        waiter?.resume(returning: .ended)
+        let waiter = state.withLock { $0.subscribers.removeValue(forKey: subscriber)?.waiter }
+        waiter?.resume(returning: .ended(.unsubscribed))
+    }
+
+    /// The events the actor announces from now on, as its code says once it changed, or as it
+    /// lives again after it ended. Whoever subscribed to one it no longer announces is ended, as
+    /// not offered; everyone else goes on.
+    public func offer(_ events: Set<String>) {
+        let ended = state.withLock { state in
+            // Offering events, it's living again, as an actor made again is.
+            state.ended = nil
+            state.offered = events.union([PropertiesChanged.name])
+            var waiting: [CheckedContinuation<_EventDelivery, Never>] = []
+            for (id, var entry) in state.subscribers where !state.offered.contains(entry.event) {
+                // One waiting is told now; one between pulls, on its next, after what it has.
+                if let waiter = entry.waiter {
+                    waiting.append(waiter)
+                    state.subscribers[id] = nil
+                } else {
+                    entry.ended = .notOffered
+                    state.subscribers[id] = entry
+                }
+            }
+            return waiting
+        }
+        for waiter in ended { waiter.resume(returning: .ended(.notOffered)) }
+    }
+
+    /// Ends every subscription, as `reason` says: an actor that's removed ends them as ended.
+    /// Every pull after is told so too, whoever makes it.
+    public func end(_ reason: SubscriptionEnd = .actorEnded) {
+        let ended = state.withLock { state in
+            let waiters = state.subscribers.values.compactMap(\.waiter)
+            state.subscribers = [:]
+            state.ended = reason
+            return waiters
+        }
+        for waiter in ended { waiter.resume(returning: .ended(reason)) }
+    }
+
+    /// Tells whoever observes the actor's properties that they changed.
+    public func propertiesChanged() {
+        announce(PropertiesChanged(), named: PropertiesChanged.name)
     }
 
     /// Hands `event` to every subscriber of `name`: a waiting pull returns it, and a
     /// subscriber between pulls finds it in its backlog.
     public func announce<Event: Encodable>(_ event: Event, named name: String) {
         guard let data = try? JSONValue(encoding: event) else { return }
-        let waiters = subscribers.withLock { subscribers in
+        let waiters = state.withLock { state in
             var waiters: [CheckedContinuation<_EventDelivery, Never>] = []
-            for (id, var entry) in subscribers where entry.event == name {
+            for (id, var entry) in state.subscribers where entry.event == name && entry.ended == nil {
                 if let waiter = entry.waiter {
                     waiters.append(waiter)
                     entry.waiter = nil
@@ -95,7 +173,7 @@ public final class _DiscoveryEventHub: Sendable {
                     entry.backlog.append(data)
                     if entry.backlog.count > Self.backlogLimit { entry.backlog.removeFirst() }
                 }
-                subscribers[id] = entry
+                state.subscribers[id] = entry
             }
             return waiters
         }
@@ -124,35 +202,47 @@ extension DiscoverableActor {
     ///
     /// It returns once subscribed, so no event announced afterwards is missed, and throws if
     /// subscribing fails, e.g. when the actor doesn't announce `Event`. The subscription ends
-    /// on ``Announcements/cancel()``, when the loop's task is cancelled, or once the
-    /// subscription and every loop over it are gone.
+    /// on ``Announcements/cancel()``, when the loop's task is cancelled, once the subscription
+    /// and every loop over it are gone, or as the actor ends it: ``Announcements/end`` says why.
+    ///
+    /// `id` is the subscription's: a subscriber that subscribes again by its own id, as when it
+    /// comes back after it was gone, replaces what it left behind.
     ///
     /// On a cluster, each wait for the next event lasts at most `wait`, five minutes unless
     /// given: when nothing comes by then, the subscription fails with the timeout, as it does when
     /// the actor is gone, and the loop throws it. Whoever runs the loop decides what's next.
     public nonisolated func subscribe<Event: Decodable & Sendable>(
-        to type: Event.Type, waitingAtMost wait: Duration = .seconds(5 * 60)
+        to type: Event.Type, as id: UUID = UUID(), waitingAtMost wait: Duration = .seconds(5 * 60)
     ) async throws -> Announcements<Event> where ActorSystem.ActorID: Codable {
         let system = actorSystem
         return try await subscribe(
-            toEventNamed: String(describing: Event.self), waitingAtMost: wait,
+            toEventNamed: String(describing: Event.self), as: id, waitingAtMost: wait,
             decode: { data in try data.decode(Event.self, actorSystem: system) })
+    }
+
+    /// Observes this actor's properties: each time it says they changed, as
+    /// ``subscribe(to:as:waitingAtMost:)`` does otherwise. What they hold isn't given: read them
+    /// first, then observe, and read again on each change.
+    public nonisolated func observeProperties(
+        as id: UUID = UUID(), waitingAtMost wait: Duration = .seconds(5 * 60)
+    ) async throws -> Announcements<PropertiesChanged> {
+        try await subscribe(
+            toEventNamed: PropertiesChanged.name, as: id, waitingAtMost: wait, decode: { _ in PropertiesChanged() })
     }
 
     /// Subscribes to the event named `name`, each given as its data: for an actor whose events
     /// are known only by name, as ``ObjectDescription/events`` lists them. As
     /// ``subscribe(to:waitingAtMost:)`` does otherwise.
     public nonisolated func subscribe(
-        toEventNamed name: String, waitingAtMost wait: Duration = .seconds(5 * 60)
+        toEventNamed name: String, as id: UUID = UUID(), waitingAtMost wait: Duration = .seconds(5 * 60)
     ) async throws -> Announcements<JSONValue> {
-        try await subscribe(toEventNamed: name, waitingAtMost: wait, decode: { $0 })
+        try await subscribe(toEventNamed: name, as: id, waitingAtMost: wait, decode: { $0 })
     }
 
     private nonisolated func subscribe<Event: Sendable>(
-        toEventNamed name: String, waitingAtMost wait: Duration,
+        toEventNamed name: String, as subscriber: UUID, waitingAtMost wait: Duration,
         decode: @escaping @Sendable (JSONValue) throws -> Event
     ) async throws -> Announcements<Event> {
-        let subscriber = UUID()
         try await self._subscribe(subscriber, to: name)
         return Announcements(
             id: subscriber,
@@ -181,7 +271,11 @@ private func waiting<Result: Sendable>(
 final class _EventSubscription: Sendable {
     private let pull: @Sendable () async throws -> _EventDelivery
     private let unsubscribing: @Sendable () async -> Void
-    private let isEnded = Mutex(false)
+    /// Why it ended: none while it goes on, or when it ended by failing.
+    private let ending = Mutex<(isEnded: Bool, why: SubscriptionEnd?)>((false, nil))
+
+    /// Why it ended, once it did and the actor said: none while it goes on.
+    var end: SubscriptionEnd? { ending.withLock { $0.why } }
 
     init(
         next: @escaping @Sendable () async throws -> _EventDelivery,
@@ -194,7 +288,7 @@ final class _EventSubscription: Sendable {
     /// The next event's data, or `nil` once the subscription has ended. Throws, ending it, when the
     /// actor is gone or the wait runs out.
     func next() async throws -> JSONValue? {
-        guard !isEnded.withLock({ $0 }) else { return nil }
+        guard !ending.withLock({ $0.isEnded }) else { return nil }
         if Task.isCancelled {
             await end()
             return nil
@@ -213,22 +307,22 @@ final class _EventSubscription: Sendable {
         }
         switch delivery {
         case .event(let data): return data
-        case .ended:
-            isEnded.withLock { $0 = true }
+        case .ended(let why):
+            ending.withLock { $0 = (true, why) }
             return nil
         }
     }
 
     func end() async {
-        let wasEnded = isEnded.withLock { ended in
-            defer { ended = true }
-            return ended
+        let wasEnded = ending.withLock { ending in
+            defer { ending.isEnded = true }
+            return ending.isEnded
         }
         if !wasEnded { await unsubscribing() }
     }
 
     deinit {
-        guard !isEnded.withLock({ $0 }) else { return }
+        guard !ending.withLock({ $0.isEnded }) else { return }
         let unsubscribing = self.unsubscribing
         Task { await unsubscribing() }
     }
@@ -255,6 +349,10 @@ public struct Announcements<Event: Sendable>: AsyncSequence, Identifiable, Senda
     public func cancel() async {
         await subscription.end()
     }
+
+    /// Why it ended, once the actor ended it: unsubscribed, replaced, no longer offered, or the
+    /// actor's end. None while it goes on, when it was cancelled here, or when it failed.
+    public var end: SubscriptionEnd? { subscription.end }
 
     public func makeAsyncIterator() -> Iterator {
         Iterator(subscription: subscription, decode: decode)

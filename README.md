@@ -4,7 +4,7 @@ Swift distributed actors that can explain themselves.
 
 Add `@Discoverable` to a distributed actor, and any caller holding its ID can ask what the actor offers and use it, without importing its Swift type. That caller might be another service, a generic client, or an LLM agent. The actor describes its properties and actions with JSON Schemas built from your signatures and doc comments, runs actions by name with JSON arguments, and links to other actors in its results, so a caller can move from one actor to the next.
 
-The description follows the shape of the [W3C Thing Description](https://www.w3.org/TR/wot-thing-description11/): a `title` and `description`, read-only `properties`, and `actions` with `input` and `output` schemas and `safe` and `idempotent` flags, all with the same meaning as there. It isn't a valid Thing Description, though. It has no `forms`, `security`, or `@context`, because every action is reached through `invoke` on the actor system; it has no events; and its schemas are JSON Schema.
+The description follows the shape of the [W3C Thing Description](https://www.w3.org/TR/wot-thing-description11/): a `title` and `description`, read-only `properties`, and `actions` with `input` and `output` schemas and `safe` and `idempotent` flags, all with the same meaning as there. It isn't a valid Thing Description, though. It has no `forms`, `security`, or `@context`, because every action is reached through `invoke` on the actor system; its events are subscribed to through the actor system too, by long polling; and its schemas are JSON Schema.
 
 ## Installation
 
@@ -260,12 +260,26 @@ Parameters with default values aren't required: omitting one uses the default, w
 
 `invoke` and `read` report problems as `DiscoveryError` values: unknown or unavailable actions, unknown properties, and missing or unexpected arguments. An argument that doesn't match its schema throws `invalidArgument(name:reason:)`, with a reason in JSON terms, such as `expected integer, got string at authors[0].born`. That matters most for callers such as LLMs, which can correct the argument and retry, and it reaches remote callers intact, unlike a Swift `DecodingError`, which actor systems can't send back.
 
+## Events
+
+An actor lists the events it announces, `@Discoverable(events: Rang.self)`, and they're in its description with their data's schema, as a Thing Description's events are. Whoever holds its ID subscribes, by type or by name, and hears each event in a loop:
+
+```swift
+let rings = try await bell.subscribe(to: Rang.self)
+for try await ring in rings { … }
+```
+
+Subscribing returns once subscribed, so nothing announced after is missed, and events come in the order they were announced. It's long polling: each step of the loop is a call that waits in the actor until there's an event. A subscription ends when its subscriber cancels it, or as the actor ends it, and `end` says why: unsubscribed, replaced, no longer offered, or the actor's end. A subscriber that subscribes again under its own `id`, as when it comes back after it was gone, replaces what it left behind.
+
+An actor whose events change as it runs keeps one `_DiscoveryEventHub` for its whole life: `offer(_:)` says which it announces now, ending only the subscriptions to ones it no longer does, and `end(_:)` ends them all.
+
+Whoever shows what an actor holds observes its properties, as a Thing Description's `observeallproperties`: `observeProperties()` hears each time the actor says they changed, with its hub's `propertiesChanged()`. What they hold isn't given: read them, observe, and read again on each change.
+
 ## Limitations
 
 - Actor systems must use `any Codable` serialization, and returned actors need `Codable` IDs. See [docs/actor-systems.md](docs/actor-systems.md).
 - Every type in a discoverable actor's signature must conform to `Describable`: built-in types and `@Discoverable` actors do, your own structures and enumerations need `@Describable` or a hand-written conformance, and a missing one is a build error. Only `Discovery.schema(for:)`, called directly on a type without a schema, returns `{}`.
 - `invoke` can't return `$DiscoverableActor` directly because of a Swift runtime issue; see [docs/actor-reference-exploration.md](docs/actor-reference-exploration.md).
-- There are no events or subscriptions yet.
 
 ## Development
 

@@ -21,7 +21,7 @@ distributed actor GenericEcho<System>: DiscoverableActor where System: Distribut
     distributed func _subscribe(_ subscriber: UUID, to event: String) async throws {
         throw DiscoveryError.unknownEvent(event)
     }
-    distributed func _nextEvent(for subscriber: UUID) async throws -> _EventDelivery { .ended }
+    distributed func _nextEvent(for subscriber: UUID) async throws -> _EventDelivery { .ended(.notSubscribed) }
     distributed func _unsubscribe(_ subscriber: UUID) async throws {}
 }
 
