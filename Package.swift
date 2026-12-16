@@ -32,7 +32,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-distributed-actors.git", branch: "main"),
         .package(url: "https://github.com/apple/swift-log", from: "1.0.0"),
         // An actor's events, sent to its subscribers as they're announced.
-        .package(url: "https://github.com/turgai-labs/distributed-sequence.git", branch: "main"),
+        .package(url: "https://github.com/turgai-labs/distributed-actor-sequence.git", branch: "main"),
     ],
     targets: [
         .macro(
@@ -50,7 +50,7 @@ let package = Package(
             name: "DiscoverableActors",
             dependencies: [
                 "DiscoverableActorsMacros",
-                .product(name: "DistributedSequences", package: "distributed-sequence"),
+                .product(name: "DistributedSequences", package: "distributed-actor-sequence"),
                 .product(
                     name: "DistributedCluster", package: "swift-distributed-actors",
                     condition: .when(traits: ["ClusterSystem"])),
