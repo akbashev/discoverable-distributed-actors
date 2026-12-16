@@ -10,7 +10,7 @@ public import struct Foundation.UUID
 /// to omit an action or property from discovery.
 @attached(
     member,
-    names: named(describe), named(invoke), named(read), named(_subscribe), named(_nextEvent), named(_unsubscribe))
+    names: named(describe), named(invoke), named(read), named(_subscribe), named(_request), named(_unsubscribe))
 @attached(extension, conformances: DiscoverableActor, Describable, names: named(jsonSchema))
 public macro Discoverable() = #externalMacro(module: "DiscoverableActorsMacros", type: "DiscoverableMacro")
 
@@ -23,7 +23,7 @@ public macro Discoverable() = #externalMacro(module: "DiscoverableActorsMacros",
 /// ``DiscoverableActor/subscribe(to:)``.
 @attached(
     member,
-    names: named(describe), named(invoke), named(read), named(_subscribe), named(_nextEvent), named(_unsubscribe),
+    names: named(describe), named(invoke), named(read), named(_subscribe), named(_request), named(_unsubscribe),
     named(announce), named(_discoverableEvents))
 @attached(extension, conformances: DiscoverableActor, Describable, names: named(jsonSchema))
 public macro Discoverable(events: Any.Type...) =
@@ -87,13 +87,15 @@ where ActorSystem: DistributedActorSystem<any Codable> {
     /// Reads the named distributed property.
     distributed func read(property name: String) async throws -> JSONValue
 
-    /// Registers `subscriber` for `event`. Plumbing behind ``DiscoverableActor/subscribe(to:)``,
-    /// which is what to call; `@Discoverable` generates it.
-    distributed func _subscribe(_ subscriber: UUID, to event: String) async throws
+    /// Registers `subscriber` for `event`, its events sent to `receiver` as they're announced,
+    /// `demand` to start with. Plumbing behind ``DiscoverableActor/subscribe(to:)``, which is what
+    /// to call; `@Discoverable` generates it.
+    distributed func _subscribe(_ subscriber: UUID, to event: String, sendingTo receiver: ActorReference, demand: Int)
+        async throws
 
-    /// The subscriber's next event, waiting for one as long as that takes. Plumbing behind
+    /// `subscriber` requests `demand` more of its events. Plumbing behind
     /// ``DiscoverableActor/subscribe(to:)``.
-    distributed func _nextEvent(for subscriber: UUID) async throws -> _EventDelivery
+    distributed func _request(_ demand: Int, for subscriber: UUID) async throws
 
     /// Ends `subscriber`'s subscription. Plumbing behind ``DiscoverableActor/subscribe(to:)``.
     distributed func _unsubscribe(_ subscriber: UUID) async throws

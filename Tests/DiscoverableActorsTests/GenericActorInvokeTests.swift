@@ -18,10 +18,12 @@ distributed actor GenericEcho<System>: DiscoverableActor where System: Distribut
     }
 
     distributed func read(property name: String) throws -> JSONValue { nil }
-    distributed func _subscribe(_ subscriber: UUID, to event: String) async throws {
+    distributed func _subscribe(_ subscriber: UUID, to event: String, sendingTo receiver: ActorReference, demand: Int)
+        async throws
+    {
         throw DiscoveryError.unknownEvent(event)
     }
-    distributed func _nextEvent(for subscriber: UUID) async throws -> _EventDelivery { .ended(.notSubscribed) }
+    distributed func _request(_ demand: Int, for subscriber: UUID) async throws {}
     distributed func _unsubscribe(_ subscriber: UUID) async throws {}
 }
 

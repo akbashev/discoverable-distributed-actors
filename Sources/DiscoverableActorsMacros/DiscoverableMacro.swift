@@ -267,16 +267,15 @@ public struct DiscoverableMacro: MemberMacro, ExtensionMacro {
         guard !events.isEmpty else {
             return [
                 """
-                public distributed func _subscribe(_ subscriber: DiscoverableActors._SubscriberID, to event: String) async throws {
+                public distributed func _subscribe(
+                    _ subscriber: DiscoverableActors._SubscriberID, to event: String,
+                    sendingTo receiver: DiscoverableActors.ActorReference, demand: Int
+                ) async throws {
                     throw DiscoverableActors.DiscoveryError.unknownEvent(event)
                 }
                 """,
                 """
-                public distributed func _nextEvent(for subscriber: DiscoverableActors._SubscriberID) async throws
-                    -> DiscoverableActors._EventDelivery
-                {
-                    .ended(.notSubscribed)
-                }
+                public distributed func _request(_ demand: Int, for subscriber: DiscoverableActors._SubscriberID) async throws {}
                 """,
                 """
                 public distributed func _unsubscribe(_ subscriber: DiscoverableActors._SubscriberID) async throws {}
@@ -285,17 +284,19 @@ public struct DiscoverableMacro: MemberMacro, ExtensionMacro {
         }
         let names = events.map { literal($0.name) }.joined(separator: ", ")
         var members: [DeclSyntax] = [
-            "private let _discoverableEvents = DiscoverableActors._DiscoveryEventHub(events: [\(raw: names)])",
+            "private let _discoverableEvents = DiscoverableActors._DiscoveryEventHub<ActorSystem>(events: [\(raw: names)])",
             """
-            public distributed func _subscribe(_ subscriber: DiscoverableActors._SubscriberID, to event: String) async throws {
-                try self._discoverableEvents.subscribe(subscriber, to: event)
+            public distributed func _subscribe(
+                _ subscriber: DiscoverableActors._SubscriberID, to event: String,
+                sendingTo receiver: DiscoverableActors.ActorReference, demand: Int
+            ) async throws {
+                try self._discoverableEvents.subscribe(
+                    subscriber, to: event, sendingTo: receiver, demand: demand, using: actorSystem)
             }
             """,
             """
-            public distributed func _nextEvent(for subscriber: DiscoverableActors._SubscriberID) async throws
-                -> DiscoverableActors._EventDelivery
-            {
-                await self._discoverableEvents.next(for: subscriber)
+            public distributed func _request(_ demand: Int, for subscriber: DiscoverableActors._SubscriberID) async throws {
+                try self._discoverableEvents.request(demand, for: subscriber)
             }
             """,
             """
@@ -406,7 +407,7 @@ private struct Parameter {
     let defaultValue: String?
 }
 
-private let reservedNames: Set<String> = ["describe", "invoke", "read", "_subscribe", "_nextEvent", "_unsubscribe"]
+private let reservedNames: Set<String> = ["describe", "invoke", "read", "_subscribe", "_request", "_unsubscribe"]
 
 private func collectActions(in actor: ActorDeclSyntax, context: some MacroExpansionContext) -> [Action] {
     var actions: [Action] = []
