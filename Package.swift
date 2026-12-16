@@ -50,7 +50,7 @@ let package = Package(
             name: "DiscoverableActors",
             dependencies: [
                 "DiscoverableActorsMacros",
-                .product(name: "DistributedSequences", package: "distributed-actor-sequence"),
+                .product(name: "DistributedActorSequence", package: "distributed-actor-sequence"),
                 .product(
                     name: "DistributedCluster", package: "swift-distributed-actors",
                     condition: .when(traits: ["ClusterSystem"])),

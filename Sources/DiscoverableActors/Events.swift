@@ -1,5 +1,5 @@
 public import Distributed
-public import DistributedSequences
+public import DistributedActorSequence
 import Synchronization
 
 public import struct Foundation.Data
