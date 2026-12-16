@@ -165,20 +165,5 @@ struct EventTests {
                 await rings.cancel()
             }
         }
-
-        /// A wait for the next event lasts as long as it's let: past it, the loop fails, as it does
-        /// when the actor is gone, and whoever runs it decides what's next.
-        @Test(.timeLimit(.minutes(1)))
-        func aWaitThatRunsOutFailsTheLoop() async throws {
-            try await withTwoNodes { first, second in
-                let bell = Doorbell(actorSystem: first)
-                let remoteBell = try $DiscoverableActor<ClusterSystem>.resolve(id: bell.id, using: second)
-
-                let rings = try await remoteBell.subscribe(to: Rang.self, waitingAtMost: .seconds(1))
-                await #expect(throws: RemoteCallError.self) {
-                    for try await _ in rings {}
-                }
-            }
-        }
     #endif
 }

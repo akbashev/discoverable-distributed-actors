@@ -9,7 +9,7 @@ import Testing
 distributed actor ChangingBell: DiscoverableActor {
     typealias ActorSystem = ClusterSystem
 
-    private let events = _DiscoveryEventHub(events: ["Rang"])
+    private let events = _DiscoveryEventHub<ClusterSystem>(events: ["Rang"])
 
     distributed func describe() -> ObjectDescription {
         ObjectDescription(type: "ChangingBell", description: nil, actions: [:])
@@ -22,12 +22,14 @@ distributed actor ChangingBell: DiscoverableActor {
 
     distributed func read(property name: String) throws -> JSONValue { nil }
 
-    distributed func _subscribe(_ subscriber: UUID, to event: String) throws {
-        try events.subscribe(subscriber, to: event)
+    distributed func _subscribe(_ subscriber: UUID, to event: String, sendingTo receiver: ActorReference, demand: Int)
+        throws
+    {
+        try events.subscribe(subscriber, to: event, sendingTo: receiver, demand: demand, using: actorSystem)
     }
 
-    distributed func _nextEvent(for subscriber: UUID) async -> _EventDelivery {
-        await events.next(for: subscriber)
+    distributed func _request(_ demand: Int, for subscriber: UUID) throws {
+        try events.request(demand, for: subscriber)
     }
 
     distributed func _unsubscribe(_ subscriber: UUID) {

@@ -31,6 +31,8 @@ let package = Package(
         // The ClusterSystem trait's plugin, and tests: a real multi-node actor system.
         .package(url: "https://github.com/turgai-labs/swift-distributed-actors.git", branch: "turgai-integration"),
         .package(url: "https://github.com/apple/swift-log", from: "1.0.0"),
+        // An actor's events, sent to its subscribers as they're announced.
+        .package(url: "https://github.com/turgai-labs/distributed-sequence.git", branch: "main"),
     ],
     targets: [
         .macro(
@@ -48,6 +50,7 @@ let package = Package(
             name: "DiscoverableActors",
             dependencies: [
                 "DiscoverableActorsMacros",
+                .product(name: "DistributedSequences", package: "distributed-sequence"),
                 .product(
                     name: "DistributedCluster", package: "swift-distributed-actors",
                     condition: .when(traits: ["ClusterSystem"])),
